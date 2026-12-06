@@ -74,6 +74,7 @@ function normaliseItem(item, index) {
     store: cleanText(safeItem.store),
     description: cleanText(safeItem.description),
     notes: cleanText(safeItem.notes),
+    discountCode: cleanText(safeItem.discountCode),
     image: cleanText(safeItem.image),
     link: safeHttpUrl(safeItem.link),
     dateAdded: cleanText(safeItem.dateAdded),
@@ -252,6 +253,7 @@ function cardMarkup(item) {
         <p class="card-description">${escapeHtml(item.description)}</p>
         ${item.notes ? `<div class="item-notes"><strong>Notes:</strong> ${escapeHtml(item.notes)}</div>` : ""}
 
+        ${item.discountCode ? `<div class="discount-code"><div><span class="discount-label">Discount code</span><strong>${escapeHtml(item.discountCode)}</strong></div><button class="discount-copy" type="button" data-discount-code="${escapeHtml(item.discountCode)}" aria-label="Copy discount code">Copy</button><span class="discount-copy-status" role="status"></span></div>` : ""}
         <div class="card-footer">
           <div>
             <strong class="price">${lineTotal === null ? "Price TBC" : money.format(lineTotal)}</strong>
@@ -685,3 +687,17 @@ updateStats();
 renderWishlist();
 const initialList = new URLSearchParams(location.search).get("list");
 if (["main", "christmas"].includes(initialList)) selectList(initialList, false);
+
+// Delegate copy actions so newly filtered or refreshed cards work too.
+grid.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-discount-code]");
+  if (!button) return;
+  const status = button.parentElement.querySelector(".discount-copy-status");
+  try {
+    await navigator.clipboard.writeText(button.dataset.discountCode);
+    button.textContent = "Copied!"; status.textContent = "Discount code copied.";
+    setTimeout(() => { button.textContent = "Copy"; status.textContent = ""; }, 1800);
+  } catch {
+    status.textContent = "Could not copy. Select the code and copy it manually.";
+  }
+});
