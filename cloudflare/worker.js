@@ -123,25 +123,24 @@ async function previewProduct(u){const {html,base}=await fetchRetailer(u);return
 async function fetchCurrentPrice(rawUrl){return (await previewProduct(safeUrl(rawUrl))).price;}
 
 async function refreshPrices(env,list,force=false){
- const rows=await env.WISHLIST_DB.prepare("SELECT group_id AS groupId,MAX(link) AS link,MAX(price) AS price FROM wishlist_items WHERE list_type=? AND archived=0 AND purchased=0 AND link<>'' AND (?=1 OR price_checked_at IS NULL OR datetime(price_checked_at)<=datetime('now','-12 hours')) GROUP BY group_id ORDER BY MIN(COALESCE(price_checked_at,'1970-01-01')) ASC LIMIT 12").bind(list,force?1:0).all();
- const updates=[];let checked=0,updated=0,notFound=0,failed=0;
- for(let offset=0;offset<rows.results.length;offset+=4){
-  const batch=await Promise.all(rows.results.slice(offset,offset+4).map(async item=>{
-   let current=null,ok=false;
-   try{current=await fetchCurrentPrice(item.link);ok=true;}catch(e){console.warn("Wishlist price lookup failed:",item.link,e.message);}
+ const rows=await env.WISHLIST_DB.prepare("SELECT group_id AS groupId,MAX(link) AS link,MAX(price) AS price,MAX(CASE WHEN image<>'' THEN 1 ELSE 0 END) AS hasImage FROM wishlist_items WHERE list_type=? AND archived=0 AND purchased=0 AND link<>'' AND (?=1 OR price_checked_at IS NULL OR datetime(price_checked_at)<=datetime('now','-12 hours')) GROUP BY group_id ORDER BY MIN(COALESCE(price_checked_at,'1970-01-01')) ASC LIMIT 8").bind(list,force?1:0).all();
+ const updates=[];let checked=0,updated=0,notFound=0,failed=0,imagesFilled=0;
+ for(let offset=0;offset<rows.results.length;offset+=3){
+  const batch=await Promise.all(rows.results.slice(offset,offset+3).map(async item=>{
+   let details=null;try{details=await previewProduct(safeUrl(item.link));}catch(e){console.warn("Wishlist lookup failed",e.message);}
    checked++;
-   const checkedAt=new Date().toISOString();
-   if(current!==null){if(item.price===null||Math.abs(Number(item.price)-current)>0.009){updated++;return env.WISHLIST_DB.prepare("UPDATE wishlist_items SET price=?,price_checked_at=?,updated_at=CURRENT_TIMESTAMP WHERE group_id=?").bind(current,checkedAt,item.groupId);}return env.WISHLIST_DB.prepare("UPDATE wishlist_items SET price_checked_at=? WHERE group_id=?").bind(checkedAt,item.groupId);}
-   if(ok)notFound++;else failed++;
-   return env.WISHLIST_DB.prepare("UPDATE wishlist_items SET price_checked_at=? WHERE group_id=?").bind(checkedAt,item.groupId);
-  }));
-  updates.push(...batch);
+   const checkedAt=new Date().toISOString(),current=details?.price??null;
+   const image=!item.hasImage&&details?.image?details.image.slice(0,1500):"";
+   if(image)imagesFilled++;
+   if(current!==null&&(item.price===null||Math.abs(Number(item.price)-current)>0.009))updated++;
+   if(!details)failed++;else if(current===null)notFound++;
+   return env.WISHLIST_DB.prepare("UPDATE wishlist_items SET original_price=COALESCE(original_price,price,?),price=COALESCE(?,price),image=CASE WHEN (image IS NULL OR image='') AND ?<>'' THEN ? ELSE image END,price_checked_at=? WHERE group_id=?").bind(current,current,image,image,checkedAt,item.groupId);
+  }));updates.push(...batch);
  }
  if(updates.length)await env.WISHLIST_DB.batch(updates);
- return {success:true,list,checked,updated,notFound,failed,skipped:Math.max(0,rows.results.length-checked)};
+ return {success:true,list,checked,updated,imagesFilled,notFound,failed,skipped:0};
 }
-
-export default {async fetch(request,env){
+export default {async scheduled(event,env){if(!env.WISHLIST_DB)return;for(const list of ["main","christmas"]){try{await refreshPrices(env,list,false);}catch(e){console.warn("Scheduled wishlist refresh failed:",e.message);}}},async fetch(request,env){
  const origin=request.headers.get("Origin")||"";if(!ALLOWED_ORIGINS.has(origin))return new Response("Origin not allowed",{status:403});
  if(request.method==="OPTIONS")return new Response(null,{status:204,headers:{"Access-Control-Allow-Origin":origin,"Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization","Access-Control-Max-Age":"86400","Vary":"Origin"}});
  const url=new URL(request.url),path=url.pathname;
