@@ -11,6 +11,11 @@ const purchasedCount = document.getElementById("purchasedCount");
 const themeToggle = document.getElementById("themeToggle");
 
 let currentListType = null;
+const staticItems = Array.isArray(window.wishlistItems) ? window.wishlistItems.slice() : [];
+const listCache = new Map();
+let selectionVersion = 0;
+let listController;
+let listState = "";
 let selectedWishlist = "All";
 let selectedCategory = "All";
 let searchTerm = "";
@@ -189,7 +194,7 @@ function imageMarkup(item) {
       <img
         src="${escapeHtml(safeImage)}"
         alt="${escapeHtml(item.name)}"
-        loading="lazy"
+        loading="lazy" decoding="async" referrerpolicy="no-referrer"
         onerror="this.style.display='none'; this.nextElementSibling.hidden=false;"
       />
       <div class="image-placeholder" hidden>${initial}</div>
@@ -251,7 +256,7 @@ function cardMarkup(item) {
           <div>
             <strong class="price">${lineTotal === null ? "Price TBC" : money.format(lineTotal)}</strong>
             ${priceSaving !== null ? `<div class="card-meta"><s>${money.format(originalLineTotal)}</s> · Save ${money.format(priceSaving)}</div>` : ""}
-            ${quantity > 1 ? `<div class="card-meta">${money.format(unitPrice)} each · ${quantity} wanted</div>` : ""}
+            ${quantity > 1 ? `<div class="card-meta">${(unitPrice === null ? "Price TBC" : money.format(unitPrice))} each · ${quantity} wanted</div>` : ""}
             ${formattedDate ? `<div class="card-meta">Added ${formattedDate}</div>` : ""}
             ${formattedCheckedDate ? `<div class="card-meta">Price checked ${formattedCheckedDate}</div>` : ""}
           </div>
@@ -280,7 +285,7 @@ function renderWishlist() {
     return;
   }
   emptyState.querySelector("h3").textContent = currentListType === "christmas" ? "Your Christmas list is waiting" : "No wishes found";
-  emptyState.querySelector("p").textContent = currentListType === "christmas" ? "Your Christmas collection is ready for its first gifts. Items can be added when we connect the Cloudflare database." : "Try a different search, wishlist or category.";
+  emptyState.querySelector("p").textContent = currentListType === "christmas" ? "Your Christmas collection is ready for its first gifts. Items can be added from the admin dashboard." : "Try a different search, wishlist or category.";
   const items = filteredItems();
   const shownUnits = items.reduce((sum, item) => sum + item.quantity, 0);
 
@@ -294,7 +299,7 @@ function renderWishlist() {
   }).join("");
 
   emptyState.hidden = items.length !== 0;
-  resultsText.textContent = `${items.length} ${items.length === 1 ? "item" : "items"} shown · ${shownUnits} ${shownUnits === 1 ? "unit" : "units"}`;
+  resultsText.textContent = (listState ? listState + " · " : "") + `${items.length} ${items.length === 1 ? "item" : "items"} shown · ${shownUnits} ${shownUnits === 1 ? "unit" : "units"}`;
 }
 
 function updateStats() {
@@ -627,23 +632,34 @@ async function selectList(type, updateUrl = true) {
   selectedCategory = "All";
   searchTerm = "";
   if (searchInput) searchInput.value = "";
-  let databaseLoaded = false;
-  if (window.WISHLIST_API_BASE) {
-    try {
-      const response = await fetch(window.WISHLIST_API_BASE.replace(/\/$/, "") + "/api/items?list=" + type);
-      if (!response.ok) throw new Error("Wishlist API returned " + response.status);
-      const data = await response.json();
-      window.wishlistItems = Array.isArray(data.items) ? data.items : [];
-      databaseLoaded = true;
-    } catch (error) {
-      console.warn("Database wishlist could not be loaded; showing the saved static copy.", error);
-    }
-  }
-  renderFilters();
-  updateStats();
-  renderWishlist();
-  window.scrollTo({ top: 0, behavior: "smooth" });
-  if (databaseLoaded) void refreshWishlistPrices(type);
+  const version = ++selectionVersion;
+  listController?.abort();
+  const controller = new AbortController();
+  listController = controller;
+  const cached = listCache.get(type);
+  window.wishlistItems = cached?.items || staticItems.filter(item => (item.listType || "main") === type);
+  listState = cached ? "Cached · updating" : "Loading live wishlist";
+  renderFilters(); updateStats(); renderWishlist();
+  window.scrollTo({ top: 0, behavior: "auto" });
+  if (!window.WISHLIST_API_BASE) { listState = "Saved copy"; renderWishlist(); return; }
+  if (cached && Date.now() - cached.time < 30000) { listState = ""; renderWishlist(); return; }
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(window.WISHLIST_API_BASE.replace(/\/$/, "") + "/api/items?list=" + type, {signal:controller.signal});
+    if (!response.ok) throw new Error("Wishlist API returned " + response.status);
+    const data = await response.json();
+    if (!Array.isArray(data.items)) throw new Error("Invalid wishlist response");
+    listCache.set(type,{items:data.items,time:Date.now()});
+    if (version !== selectionVersion || currentListType !== type) return;
+    window.wishlistItems = data.items;
+    listState = "";
+  } catch (error) {
+    if (version !== selectionVersion || currentListType !== type) return;
+    listState = "Offline · saved copy";
+    console.warn("Live wishlist unavailable:", error);
+  } finally { clearTimeout(timer); }
+  renderFilters(); updateStats(); renderWishlist();
+  // Retailer checks run from the admin dashboard, not on every public visit.
 }
 
 document.getElementById("openChristmas")?.addEventListener("click", () => selectList("christmas"));
